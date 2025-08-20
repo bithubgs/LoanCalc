@@ -83,13 +83,18 @@ class CryptoAnalyzer:
                 'interval': timeframe_map.get(timeframe, 'daily')
             }
             
-            response = requests.get(url, params=params)
+            response = requests.get(url, params=params, timeout=30)
+            response.raise_for_status()  # Raise an exception for bad status codes
             data = response.json()
             
-            if 'prices' in data:
+            if 'prices' in data and len(data['prices']) > 0:
                 # Convert to DataFrame
                 prices = data['prices']
                 volumes = data['total_volumes']
+                
+                if len(prices) == 0 or len(volumes) == 0:
+                    st.error("No data available for the selected cryptocurrency and timeframe")
+                    return None
                 
                 df = pd.DataFrame(prices, columns=['timestamp', 'close'])
                 df['volume'] = [v[1] for v in volumes]
@@ -102,16 +107,29 @@ class CryptoAnalyzer:
                 df['low'] = df[['open', 'close']].min(axis=1) * (1 - np.random.uniform(0, 0.02, len(df)))
                 
                 # Fill NaN values
-                df.fillna(method='ffill', inplace=True)
+                df.ffill(inplace=True)
                 df.dropna(inplace=True)
+                
+                # Validate data
+                if len(df) < 100:
+                    st.warning("Limited data available. Results may be less accurate.")
                 
                 return df
             else:
-                st.error("Error fetching data from CoinGecko API")
+                st.error("No price data available from CoinGecko API. Please try a different cryptocurrency or timeframe.")
                 return None
                 
+        except requests.exceptions.Timeout:
+            st.error("Request timed out. Please try again.")
+            return None
+        except requests.exceptions.RequestException as e:
+            st.error(f"Network error: {str(e)}")
+            return None
+        except KeyError as e:
+            st.error(f"Data format error: {str(e)}")
+            return None
         except Exception as e:
-            st.error(f"Error fetching data: {str(e)}")
+            st.error(f"Unexpected error fetching data: {str(e)}")
             return None
     
     def calculate_indicators(self, df):
@@ -234,20 +252,43 @@ class CryptoAnalyzer:
     def predict_prices(self, df, model_type='LSTM', target='close', forecast_days=30):
         """Generate price predictions"""
         try:
+            if len(df) < 30:
+                st.error("Insufficient data for prediction. Need at least 30 data points.")
+                return None
+                
             if model_type == 'Linear Regression':
                 # Prepare features
-                df_features = df[['MA7', 'MA25', 'RSI', 'MACD', 'volume']].fillna(method='ffill')
+                df_features = df[['MA7', 'MA25', 'RSI', 'MACD', 'volume']].ffill()
+                
+                # Check for NaN values
+                if df_features.isnull().any().any():
+                    st.warning("Some technical indicators contain NaN values. Filling with forward fill.")
+                    df_features = df_features.ffill().bfill()
+                
                 X = df_features.values
                 y = df[target].values
+                
+                # Validate data
+                if len(X) != len(y):
+                    st.error("Feature and target data length mismatch.")
+                    return None
                 
                 # Train model
                 model = LinearRegression()
                 train_size = int(0.8 * len(X))
+                if train_size < 20:
+                    st.error("Insufficient training data. Need at least 20 training samples.")
+                    return None
+                    
                 X_train, y_train = X[:train_size], y[:train_size]
                 model.fit(X_train, y_train)
                 
-                # Predict future
+                # Predict future - use last known values with slight variations
                 last_features = X[-1:].repeat(forecast_days, axis=0)
+                # Add some realistic variation to features
+                for i in range(1, forecast_days):
+                    last_features[i] = last_features[i-1] * (1 + np.random.normal(0, 0.01, last_features.shape[1]))
+                
                 predictions = model.predict(last_features)
                 
             elif model_type == 'LSTM':
@@ -280,18 +321,32 @@ class CryptoAnalyzer:
                     return None
                     
                 # ARIMA model
-                model = ARIMA(df[target].fillna(method='ffill'), order=(5,1,0))
+                model = ARIMA(df[target].ffill(), order=(5,1,0))
                 fitted_model = model.fit()
                 predictions = fitted_model.forecast(steps=forecast_days)
                 
+            # Validate predictions
+            if predictions is None or len(predictions) == 0:
+                st.error("Failed to generate predictions.")
+                return None
+            
+            # Ensure predictions are positive
+            predictions = np.maximum(predictions, 0.001)
+            
             # Create future dates
             last_date = df.index[-1]
             future_dates = pd.date_range(start=last_date + timedelta(days=1), periods=forecast_days, freq='D')
             
             # Calculate confidence intervals (simple approach)
             volatility = df[target].pct_change().std()
+            if pd.isna(volatility) or volatility <= 0:
+                volatility = 0.02  # Default 2% volatility
+            
             upper_bound = predictions * (1 + 2 * volatility)
             lower_bound = predictions * (1 - 2 * volatility)
+            
+            # Ensure lower bound is positive
+            lower_bound = np.maximum(lower_bound, predictions * 0.5)
             
             prediction_df = pd.DataFrame({
                 'date': future_dates,
