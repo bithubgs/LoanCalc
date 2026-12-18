@@ -96,6 +96,15 @@ with st.sidebar:
         step=0.5,
         format="%.1f",
     )
+    life_insurance_pct = st.number_input(
+        "სიცოცხლის დაზღვევა (%)",
+        min_value=0.0,
+        max_value=20.0,
+        value=0.0,
+        step=0.05,
+        format="%.2f",
+        help="ყოველთვიური დაზღვევის % ძირი + პროცენტის თანხაზე",
+    )
     start_date = st.date_input(
         "საწყისი თარიღი",
         value=datetime.date(2026, 12, 18),
@@ -107,6 +116,7 @@ with st.sidebar:
 
 # --- გამოთვლები ---
 monthly_rate = (annual_rate / 100.0) / 12.0
+insurance_rate = life_insurance_pct / 100.0
 planned_months = int(round(years * 12))
 
 if monthly_rate > 0:
@@ -124,7 +134,7 @@ if "extra_payments" not in st.session_state:
 extra_dict = st.session_state["extra_payments"]
 
 
-def build_schedule(principal, m_rate, m_payment, s_date, extras):
+def build_schedule(principal, m_rate, m_payment, s_date, extras, ins_rate):
     rows = []
     balance = principal
     month = 1
@@ -135,9 +145,15 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
         interest = round(balance * m_rate, 2)
         scheduled = min(m_payment, balance + interest)
         extra = float(extras.get(month, 0.0) or 0.0)
-        total_payment = min(scheduled + extra, balance + interest)
-        principal_paid = total_payment - interest
+
+        # ძირისა და პროცენტის ნაწილი (წინსწრებითი გადახდის ჩათვლით)
+        debt_payment = min(scheduled + extra, balance + interest)
+        principal_paid = debt_payment - interest
         ending_balance = max(0.0, balance - principal_paid)
+
+        # სიცოცხლის დაზღვევა ძირი + პროცენტის %
+        insurance = round((principal_paid + interest) * ins_rate, 2)
+        total_payment = debt_payment + insurance
 
         rows.append(
             {
@@ -148,6 +164,7 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
                 "წინსწრებით გადახდა": round(extra, 2),
                 "ძირი": round(principal_paid, 2),
                 "პროცენტი": round(interest, 2),
+                "დაზღვევა": insurance,
                 "სულ გადახდა": round(total_payment, 2),
                 "საბოლოო ნაშთი": round(ending_balance, 2),
             }
@@ -158,13 +175,14 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
     return pd.DataFrame(rows)
 
 
-df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict)
-base_df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, {})
+df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict, insurance_rate)
+base_df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, {}, insurance_rate)
 
 actual_months = len(df)
 saved_months = max(0, planned_months - actual_months)
 total_extra = df["წინსწრებით გადახდა"].sum() if not df.empty else 0.0
 total_interest = df["პროცენტი"].sum() if not df.empty else 0.0
+total_insurance = df["დაზღვევა"].sum() if not df.empty else 0.0
 total_cost = df["სულ გადახდა"].sum() if not df.empty else 0.0
 base_interest = base_df["პროცენტი"].sum() if not base_df.empty else 0.0
 saved_interest = max(0.0, base_interest - total_interest)
@@ -178,7 +196,7 @@ st.markdown(
     f"""
     <div class="kpi-grid">
         <div class="kpi-card">
-            <div class="kpi-label">ყოველთვიური გადახდა</div>
+            <div class="kpi-label">ყოველთვიური (ძირი+% )</div>
             <div class="kpi-value">{monthly_payment:,.2f} ₾</div>
             <div class="kpi-sub" style="color:#52606d;">გეგმა: {planned_months} თვე</div>
         </div>
@@ -188,9 +206,9 @@ st.markdown(
             <div class="kpi-sub">{saved_sub}</div>
         </div>
         <div class="kpi-card">
-            <div class="kpi-label">სულ პროცენტი</div>
+            <div class="kpi-label">სულ პროცენტი / დაზღვევა</div>
             <div class="kpi-value">{total_interest:,.2f} ₾</div>
-            <div class="kpi-sub" style="color:#52606d;">სულ: {total_cost:,.2f} ₾</div>
+            <div class="kpi-sub" style="color:#52606d;">დაზღვევა: {total_insurance:,.2f} ₾ · სულ: {total_cost:,.2f} ₾</div>
         </div>
         <div class="{saved_cls}">
             <div class="kpi-label">დაზოგილი პროცენტი</div>
@@ -208,7 +226,7 @@ tab_table, tab_chart = st.tabs(["📋 გრაფიკი", "📈 ნაშთ
 with tab_table:
     c_info, c_dl = st.columns([4, 1.2])
     with c_info:
-        st.caption(f"საბოლოო თარიღი: **{end_date_str}** · ორჯერ დააწკაპუნეთ **„წინსწრებით გადახდა“** სვეტზე და დააჭირეთ Enter-ს.")
+        st.caption(f"საბოლოო თარიღი: **{end_date_str}** · ორჯერ დააწკაპუნეთ **„წინსწრებით“** სვეტზე და დააჭირეთ Enter-ს.")
     with c_dl:
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
@@ -233,6 +251,7 @@ with tab_table:
             "გეგმიური გადახდა",
             "ძირი",
             "პროცენტი",
+            "დაზღვევა",
             "სულ გადახდა",
             "საბოლოო ნაშთი",
         ],
@@ -244,6 +263,7 @@ with tab_table:
             "წინსწრებით გადახდა": st.column_config.NumberColumn("წინსწრებით", min_value=0.0, format="%.2f ₾"),
             "ძირი": st.column_config.NumberColumn("ძირი", format="%.2f ₾"),
             "პროცენტი": st.column_config.NumberColumn("პროცენტი", format="%.2f ₾"),
+            "დაზღვევა": st.column_config.NumberColumn("დაზღვევა", format="%.2f ₾"),
             "სულ გადახდა": st.column_config.NumberColumn("სულ გადახდა", format="%.2f ₾"),
             "საბოლოო ნაშთი": st.column_config.NumberColumn("საბოლოო ნაშთი", format="%.2f ₾"),
         },
