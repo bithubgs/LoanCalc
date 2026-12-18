@@ -10,17 +10,74 @@ st.set_page_config(
     layout="wide",
 )
 
-st.title("🏦 საბანკო სესხის კალკულატორი")
-st.caption("შეიყვანეთ სესხის პარამეტრები გვერდით პანელში, ხოლო ცხრილის „წინსწრებით გადახდა“ სვეტში — დამატებითი გადახდები.")
+# --- კომპაქტური ვიზუალური სტილი ---
+st.markdown(
+    """
+    <style>
+        .block-container {
+            padding-top: 1.2rem;
+            padding-bottom: 1.5rem;
+            max-width: 1400px;
+        }
+        h1 {
+            font-size: 1.65rem !important;
+            margin-bottom: 0.2rem !important;
+            color: #1f4e78;
+        }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.65rem;
+            margin: 0.6rem 0 0.85rem 0;
+        }
+        .kpi-card {
+            background: #f7f9fc;
+            border: 1px solid #d5dfef;
+            border-left: 4px solid #1f4e78;
+            border-radius: 8px;
+            padding: 0.6rem 0.8rem;
+        }
+        .kpi-card.green {
+            border-left-color: #2e7d32;
+            background: #f3faf4;
+        }
+        .kpi-label {
+            font-size: 0.76rem;
+            color: #52606d;
+            margin-bottom: 0.15rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .kpi-value {
+            font-size: 1.15rem;
+            font-weight: 700;
+            color: #102a43;
+            line-height: 1.2;
+        }
+        .kpi-sub {
+            font-size: 0.74rem;
+            color: #2e7d32;
+            margin-top: 0.1rem;
+        }
+        @media (max-width: 900px) {
+            .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-# --- გვერდითი პანელი (შესაყვანი პარამეტრები) ---
+st.title("🏦 საბანკო სესხის კალკულატორი")
+
+# --- გვერდითი პანელი ---
 with st.sidebar:
     st.header("სესხის პარამეტრები")
     loan_amount = st.number_input(
         "სესხის მოცულობა (₾)",
         min_value=100.0,
-        value=215000.0,
-        step=1000.0,
+        value=10000.0,
+        step=500.0,
         format="%.2f",
     )
     annual_rate = st.number_input(
@@ -28,15 +85,15 @@ with st.sidebar:
         min_value=0.0,
         max_value=100.0,
         value=10.0,
-        step=0.1,
+        step=0.25,
         format="%.2f",
     )
     years = st.number_input(
         "სესხის პერიოდი (წელი)",
-        min_value=1.0,
+        min_value=0.5,
         max_value=40.0,
-        value=20.0,
-        step=1.0,
+        value=4.0,
+        step=0.5,
         format="%.1f",
     )
     start_date = st.date_input(
@@ -44,16 +101,20 @@ with st.sidebar:
         value=datetime.date(2026, 12, 18),
     )
 
-    if st.button("წინსწრებით გადახდების გასუფთავება"):
+    if st.button("წინსწრებით გადახდების გასუფთავება", use_container_width=True):
         st.session_state["extra_payments"] = {}
         st.rerun()
 
-# --- საწყისი პარამეტრების გამოთვლა ---
+# --- გამოთვლები ---
 monthly_rate = (annual_rate / 100.0) / 12.0
 planned_months = int(round(years * 12))
 
 if monthly_rate > 0:
-    monthly_payment = loan_amount * (monthly_rate * (1 + monthly_rate) ** planned_months) / ((1 + monthly_rate) ** planned_months - 1)
+    monthly_payment = (
+        loan_amount
+        * (monthly_rate * (1 + monthly_rate) ** planned_months)
+        / ((1 + monthly_rate) ** planned_months - 1)
+    )
 else:
     monthly_payment = loan_amount / planned_months
 
@@ -62,7 +123,7 @@ if "extra_payments" not in st.session_state:
 
 extra_dict = st.session_state["extra_payments"]
 
-# --- გრაფიკის გენერირების ფუნქცია ---
+
 def build_schedule(principal, m_rate, m_payment, s_date, extras):
     rows = []
     balance = principal
@@ -78,59 +139,93 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
         principal_paid = total_payment - interest
         ending_balance = max(0.0, balance - principal_paid)
 
-        rows.append({
-            "№": month,
-            "გადახდის თარიღი": pay_date,
-            "საწყისი ნაშთი": round(balance, 2),
-            "გეგმიური გადახდა": round(scheduled, 2),
-            "წინსწრებით გადახდა": round(extra, 2),
-            "ძირი": round(principal_paid, 2),
-            "პროცენტი": round(interest, 2),
-            "სულ გადახდა": round(total_payment, 2),
-            "საბოლოო ნაშთი": round(ending_balance, 2),
-        })
-
+        rows.append(
+            {
+                "№": month,
+                "გადახდის თარიღი": pay_date,
+                "საწყისი ნაშთი": round(balance, 2),
+                "გეგმიური გადახდა": round(scheduled, 2),
+                "წინსწრებით გადახდა": round(extra, 2),
+                "ძირი": round(principal_paid, 2),
+                "პროცენტი": round(interest, 2),
+                "სულ გადახდა": round(total_payment, 2),
+                "საბოლოო ნაშთი": round(ending_balance, 2),
+            }
+        )
         balance = ending_balance
         month += 1
 
     return pd.DataFrame(rows)
 
+
 df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict)
+base_df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, {})
 
 actual_months = len(df)
 saved_months = max(0, planned_months - actual_months)
-total_extra = df["წინსწრებით გადახდა"].sum()
-total_interest = df["პროცენტი"].sum()
-total_cost = df["სულ გადახდა"].sum()
-planned_total_interest = (monthly_payment * planned_months) - loan_amount
-saved_interest = max(0.0, planned_total_interest - total_interest)
+total_extra = df["წინსწრებით გადახდა"].sum() if not df.empty else 0.0
+total_interest = df["პროცენტი"].sum() if not df.empty else 0.0
+total_cost = df["სულ გადახდა"].sum() if not df.empty else 0.0
+base_interest = base_df["პროცენტი"].sum() if not base_df.empty else 0.0
+saved_interest = max(0.0, base_interest - total_interest)
+end_date_str = df["გადახდის თარიღი"].iloc[-1].strftime("%d.%m.%Y") if not df.empty else "-"
 
-# --- შემაჯამებელი ბარათები ---
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("ყოველთვიური გადახდა", f"{monthly_payment:,.2f} ₾")
-col2.metric("ფაქტობრივი ვადა (თვე)", f"{actual_months}", delta=f"-{saved_months} თვე" if saved_months > 0 else None, delta_color="normal")
-col3.metric("სულ პროცენტი", f"{total_interest:,.2f} ₾")
-col4.metric("დაზოგილი პროცენტი", f"{saved_interest:,.2f} ₾")
+# --- კომპაქტური KPI ბარათები ---
+saved_sub = f"-{saved_months} თვე" if saved_months > 0 else "უცვლელი"
+saved_cls = "kpi-card green" if saved_interest > 0 else "kpi-card"
 
-col5, col6, col7, col8 = st.columns(4)
-col5.metric("გეგმიური ვადა (თვე)", f"{planned_months}")
-col6.metric("წინსწრებით გადახდილი", f"{total_extra:,.2f} ₾")
-col7.metric("სესხის სრული ღირებულება", f"{total_cost:,.2f} ₾")
-col8.metric("საბოლოო გადახდის თარიღი", df["გადახდის თარიღი"].iloc[-1].strftime("%d.%m.%Y") if not df.empty else "-")
+st.markdown(
+    f"""
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div class="kpi-label">ყოველთვიური გადახდა</div>
+            <div class="kpi-value">{monthly_payment:,.2f} ₾</div>
+            <div class="kpi-sub" style="color:#52606d;">გეგმა: {planned_months} თვე</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">ფაქტობრივი ვადა</div>
+            <div class="kpi-value">{actual_months} თვე</div>
+            <div class="kpi-sub">{saved_sub}</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">სულ პროცენტი</div>
+            <div class="kpi-value">{total_interest:,.2f} ₾</div>
+            <div class="kpi-sub" style="color:#52606d;">სულ: {total_cost:,.2f} ₾</div>
+        </div>
+        <div class="{saved_cls}">
+            <div class="kpi-label">დაზოგილი პროცენტი</div>
+            <div class="kpi-value">{saved_interest:,.2f} ₾</div>
+            <div class="kpi-sub">წინსწრებით: {total_extra:,.2f} ₾</div>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-st.divider()
-
-# --- ტაბები: ცხრილი და დიაგრამა ---
-tab_table, tab_chart = st.tabs(["📋 გადახდის გრაფიკი", "📈 ნაშთის დინამიკა"])
+# --- ტაბები ---
+tab_table, tab_chart = st.tabs(["📋 გრაფიკი", "📈 ნაშთის დინამიკა"])
 
 with tab_table:
-    st.info("ორჯერ დააწკაპუნეთ სვეტზე **„წინსწრებით გადახდა“**, ჩაწერეთ სასურველი თანხა და დააჭირეთ Enter-ს — ცხრილი ავტომატურად გადაიანგარიშება.")
+    c_info, c_dl = st.columns([4, 1.2])
+    with c_info:
+        st.caption(f"საბოლოო თარიღი: **{end_date_str}** · ორჯერ დააწკაპუნეთ **„წინსწრებით გადახდა“** სვეტზე და დააჭირეთ Enter-ს.")
+    with c_dl:
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False, sheet_name="გრაფიკი")
+        st.download_button(
+            label="📥 Excel",
+            data=buffer.getvalue(),
+            file_name="seskhis_grafiki.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
 
     edited_df = st.data_editor(
         df,
         use_container_width=True,
         hide_index=True,
-        height=550,
+        height=470,
         disabled=[
             "№",
             "გადახდის თარიღი",
@@ -143,10 +238,10 @@ with tab_table:
         ],
         column_config={
             "№": st.column_config.NumberColumn("№", format="%d", width="small"),
-            "გადახდის თარიღი": st.column_config.DateColumn("გადახდის თარიღი", format="DD.MM.YYYY"),
+            "გადახდის თარიღი": st.column_config.DateColumn("თარიღი", format="DD.MM.YYYY"),
             "საწყისი ნაშთი": st.column_config.NumberColumn("საწყისი ნაშთი", format="%.2f ₾"),
-            "გეგმიური გადახდა": st.column_config.NumberColumn("გეგმიური გადახდა", format="%.2f ₾"),
-            "წინსწრებით გადახდა": st.column_config.NumberColumn("წინსწრებით გადახდა", min_value=0.0, format="%.2f ₾"),
+            "გეგმიური გადახდა": st.column_config.NumberColumn("გეგმიური", format="%.2f ₾"),
+            "წინსწრებით გადახდა": st.column_config.NumberColumn("წინსწრებით", min_value=0.0, format="%.2f ₾"),
             "ძირი": st.column_config.NumberColumn("ძირი", format="%.2f ₾"),
             "პროცენტი": st.column_config.NumberColumn("პროცენტი", format="%.2f ₾"),
             "სულ გადახდა": st.column_config.NumberColumn("სულ გადახდა", format="%.2f ₾"),
@@ -164,16 +259,6 @@ with tab_table:
         st.session_state["extra_payments"] = new_extras
         st.rerun()
 
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df.to_excel(writer, index=False, sheet_name="გრაფიკი")
-    st.download_button(
-        label="📥 გრაფიკის ჩამოტვირთვა (Excel)",
-        data=buffer.getvalue(),
-        file_name="seskhis_grafiki.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
 with tab_chart:
     chart_df = df[["№", "საბოლოო ნაშთი"]].set_index("№")
-    st.line_chart(chart_df, y_label="ნაშთი (₾)", x_label="თვე")
+    st.line_chart(chart_df, height=380, y_label="ნაშთი (₾)", x_label="თვე")
