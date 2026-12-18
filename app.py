@@ -139,14 +139,24 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras, ins_rate):
     balance = principal
     month = 1
     max_limit = 600
+    clamped_months = []
 
     while balance > 0.005 and month <= max_limit:
         pay_date = s_date + relativedelta(months=month)
         interest = round(balance * m_rate, 2)
         scheduled = min(m_payment, balance + interest)
-        extra = float(extras.get(month, 0.0) or 0.0)
+        scheduled_principal = max(0.0, scheduled - interest)
 
-        # ძირისა და პროცენტის ნაწილი (წინსწრებითი გადახდის ჩათვლით)
+        # მაქსიმალური დასაშვები წინსწრებით გადახდა ამ სტრიქონზე
+        max_extra = round(max(0.0, balance - scheduled_principal), 2)
+        raw_extra = float(extras.get(month, 0.0) or 0.0)
+
+        if raw_extra > max_extra:
+            clamped_months.append((month, raw_extra, max_extra))
+            extra = max_extra
+        else:
+            extra = max(0.0, raw_extra)
+
         debt_payment = min(scheduled + extra, balance + interest)
         principal_paid = debt_payment - interest
         ending_balance = max(0.0, balance - principal_paid)
@@ -172,11 +182,15 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras, ins_rate):
         balance = ending_balance
         month += 1
 
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), clamped_months
 
 
-df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict, insurance_rate)
-base_df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, {}, insurance_rate)
+df, clamped_months = build_schedule(
+    loan_amount, monthly_rate, monthly_payment, start_date, extra_dict, insurance_rate
+)
+base_df, _ = build_schedule(
+    loan_amount, monthly_rate, monthly_payment, start_date, {}, insurance_rate
+)
 
 actual_months = len(df)
 saved_months = max(0, planned_months - actual_months)
@@ -196,7 +210,7 @@ st.markdown(
     f"""
     <div class="kpi-grid">
         <div class="kpi-card">
-            <div class="kpi-label">ყოველთვიური (ძირი+% )</div>
+            <div class="kpi-label">ყოველთვიური (ძირი+%)</div>
             <div class="kpi-value">{monthly_payment:,.2f} ₾</div>
             <div class="kpi-sub" style="color:#52606d;">გეგმა: {planned_months} თვე</div>
         </div>
@@ -220,13 +234,19 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+if clamped_months:
+    months_txt = ", ".join(f"№{m} (მაქს. {mx:,.2f} ₾)" for m, _, mx in clamped_months)
+    st.warning(f"წინსწრებით გადახდა შეზღუდულია დარჩენილი ძირის ლიმიტით: {months_txt}")
+
 # --- ტაბები ---
 tab_table, tab_chart = st.tabs(["📋 გრაფიკი", "📈 ნაშთის დინამიკა"])
 
 with tab_table:
     c_info, c_dl = st.columns([4, 1.2])
     with c_info:
-        st.caption(f"საბოლოო თარიღი: **{end_date_str}** · ორჯერ დააწკაპუნეთ **„წინსწრებით“** სვეტზე და დააჭირეთ Enter-ს.")
+        st.caption(
+            f"საბოლოო თარიღი: **{end_date_str}** · ორჯერ დააწკაპუნეთ **„წინსწრებით“** სვეტზე და დააჭირეთ Enter-ს."
+        )
     with c_dl:
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
