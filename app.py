@@ -1,612 +1,184 @@
-import streamlit as st
+import datetime
+import io
+from dateutil.relativedelta import relativedelta
 import pandas as pd
-import numpy as np
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-import requests
-import ta
-from datetime import datetime, timedelta
-import warnings
-warnings.filterwarnings('ignore')
+import streamlit as st
 
-# Machine Learning imports
-from sklearn.linear_model import LinearRegression
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.metrics import mean_squared_error, mean_absolute_percentage_error
-
-# Try to import deep learning libraries
-try:
-    import tensorflow as tf
-    from tensorflow.keras.models import Sequential
-    from tensorflow.keras.layers import LSTM, Dense, Dropout
-    TENSORFLOW_AVAILABLE = True
-except ImportError:
-    TENSORFLOW_AVAILABLE = False
-    st.warning("⚠️ TensorFlow not installed. LSTM model will not be available. Install with: pip install tensorflow")
-
-try:
-    from statsmodels.tsa.arima.model import ARIMA
-    STATSMODELS_AVAILABLE = True
-except ImportError:
-    STATSMODELS_AVAILABLE = False
-    st.warning("⚠️ Statsmodels not installed. ARIMA model will not be available. Install with: pip install statsmodels")
-
-# Configure Streamlit page
 st.set_page_config(
-    page_title="Advanced Crypto Analysis & Forecasting",
-    page_icon="📈",
+    page_title="საბანკო სესხის კალკულატორი",
+    page_icon="🏦",
     layout="wide",
-    initial_sidebar_state="expanded"
 )
 
-# Custom CSS for better styling
-st.markdown("""
-<style>
-    .main-header {
-        background: linear-gradient(90deg, #1f4037 0%, #99f2c8 100%);
-        padding: 1rem;
-        border-radius: 10px;
-        margin-bottom: 2rem;
-    }
-    .metric-card {
-        background-color: #f0f2f6;
-        padding: 1rem;
-        border-radius: 10px;
-        border-left: 5px solid #1f77b4;
-    }
-    .prediction-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        padding: 1.5rem;
-        border-radius: 15px;
-        margin: 1rem 0;
-    }
-</style>
-""", unsafe_allow_html=True)
+st.title("🏦 საბანკო სესხის კალკულატორი")
+st.caption("შეიყვანეთ სესხის პარამეტრები გვერდით პანელში, ხოლო ცხრილის „წინსწრებით გადახდა“ სვეტში — დამატებითი გადახდები.")
 
-class CryptoAnalyzer:
-    def __init__(self):
-        self.data = None
-        self.predictions = None
-        
-    def fetch_crypto_data(self, symbol, timeframe='1d', days=365):
-        """Fetch cryptocurrency data from CoinGecko API (free)"""
-        try:
-            # Convert timeframe to CoinGecko format
-            timeframe_map = {'1d': 'daily', '4h': 'hourly', '1w': 'daily'}
-            
-            # CoinGecko API endpoint
-            url = f"https://api.coingecko.com/api/v3/coins/{symbol}/market_chart"
-            params = {
-                'vs_currency': 'usd',
-                'days': days,
-                'interval': timeframe_map.get(timeframe, 'daily')
-            }
-            
-            response = requests.get(url, params=params, timeout=30)
-            response.raise_for_status()  # Raise an exception for bad status codes
-            data = response.json()
-            
-            if 'prices' in data and len(data['prices']) > 0:
-                # Convert to DataFrame
-                prices = data['prices']
-                volumes = data['total_volumes']
-                
-                if len(prices) == 0 or len(volumes) == 0:
-                    st.error("No data available for the selected cryptocurrency and timeframe")
-                    return None
-                
-                df = pd.DataFrame(prices, columns=['timestamp', 'close'])
-                df['volume'] = [v[1] for v in volumes]
-                df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms')
-                df.set_index('timestamp', inplace=True)
-                
-                # Generate OHLC from close prices (approximation for free API)
-                df['open'] = df['close'].shift(1)
-                df['high'] = df[['open', 'close']].max(axis=1) * (1 + np.random.uniform(0, 0.02, len(df)))
-                df['low'] = df[['open', 'close']].min(axis=1) * (1 - np.random.uniform(0, 0.02, len(df)))
-                
-                # Fill NaN values
-                df.ffill(inplace=True)
-                df.dropna(inplace=True)
-                
-                # Validate data
-                if len(df) < 100:
-                    st.warning("Limited data available. Results may be less accurate.")
-                
-                return df
-            else:
-                st.error("No price data available from CoinGecko API. Please try a different cryptocurrency or timeframe.")
-                return None
-                
-        except requests.exceptions.Timeout:
-            st.error("Request timed out. Please try again.")
-            return None
-        except requests.exceptions.RequestException as e:
-            st.error(f"Network error: {str(e)}")
-            return None
-        except KeyError as e:
-            st.error(f"Data format error: {str(e)}")
-            return None
-        except Exception as e:
-            st.error(f"Unexpected error fetching data: {str(e)}")
-            return None
-    
-    def calculate_indicators(self, df):
-        """Calculate technical indicators"""
-        # Moving Averages
-        df['MA7'] = ta.trend.sma_indicator(df['close'], window=7)
-        df['MA25'] = ta.trend.sma_indicator(df['close'], window=25)
-        df['MA99'] = ta.trend.sma_indicator(df['close'], window=99)
-        
-        # Bollinger Bands
-        bollinger = ta.volatility.BollingerBands(df['close'])
-        df['BB_upper'] = bollinger.bollinger_hband()
-        df['BB_lower'] = bollinger.bollinger_lband()
-        df['BB_middle'] = bollinger.bollinger_mavg()
-        
-        # RSI
-        df['RSI'] = ta.momentum.rsi(df['close'])
-        
-        # MACD
-        macd = ta.trend.MACD(df['close'])
-        df['MACD'] = macd.macd()
-        df['MACD_signal'] = macd.macd_signal()
-        df['MACD_histogram'] = macd.macd_diff()
-        
-        return df
-    
-    def generate_signals(self, df):
-        """Generate buy/sell signals"""
-        signals = []
-        
-        for i in range(1, len(df)):
-            signal_type = None
-            signal_reason = ""
-            
-            # MA Crossover signals
-            if df['MA7'].iloc[i] > df['MA25'].iloc[i] and df['MA7'].iloc[i-1] <= df['MA25'].iloc[i-1]:
-                signal_type = 'BUY'
-                signal_reason = 'MA7 crosses above MA25'
-            elif df['MA7'].iloc[i] < df['MA25'].iloc[i] and df['MA7'].iloc[i-1] >= df['MA25'].iloc[i-1]:
-                signal_type = 'SELL'
-                signal_reason = 'MA7 crosses below MA25'
-            
-            # RSI signals
-            elif df['RSI'].iloc[i] < 30 and df['RSI'].iloc[i-1] >= 30:
-                signal_type = 'BUY'
-                signal_reason = 'RSI oversold (<30)'
-            elif df['RSI'].iloc[i] > 70 and df['RSI'].iloc[i-1] <= 70:
-                signal_type = 'SELL'
-                signal_reason = 'RSI overbought (>70)'
-            
-            # MACD signals
-            elif df['MACD'].iloc[i] > df['MACD_signal'].iloc[i] and df['MACD'].iloc[i-1] <= df['MACD_signal'].iloc[i-1]:
-                signal_type = 'BUY'
-                signal_reason = 'MACD bullish crossover'
-            elif df['MACD'].iloc[i] < df['MACD_signal'].iloc[i] and df['MACD'].iloc[i-1] >= df['MACD_signal'].iloc[i-1]:
-                signal_type = 'SELL'
-                signal_reason = 'MACD bearish crossover'
-            
-            # Bollinger Band signals
-            elif df['close'].iloc[i] < df['BB_lower'].iloc[i]:
-                signal_type = 'BUY'
-                signal_reason = 'Price touches lower Bollinger Band'
-            elif df['close'].iloc[i] > df['BB_upper'].iloc[i]:
-                signal_type = 'SELL'
-                signal_reason = 'Price touches upper Bollinger Band'
-            
-            if signal_type:
-                signals.append({
-                    'timestamp': df.index[i],
-                    'price': df['close'].iloc[i],
-                    'signal': signal_type,
-                    'reason': signal_reason
-                })
-        
-        return pd.DataFrame(signals)
-    
-    def prepare_ml_data(self, df, target_col='close', lookback=60):
-        """Prepare data for machine learning models"""
-        data = df[target_col].values.reshape(-1, 1)
-        scaler = MinMaxScaler()
-        scaled_data = scaler.fit_transform(data)
-        
-        X, y = [], []
-        for i in range(lookback, len(scaled_data)):
-            X.append(scaled_data[i-lookback:i, 0])
-            y.append(scaled_data[i, 0])
-        
-        return np.array(X), np.array(y), scaler
-    
-    def train_lstm_model(self, X, y):
-        """Train LSTM model for price prediction"""
-        if not TENSORFLOW_AVAILABLE:
-            st.error("TensorFlow is required for LSTM model. Please install it with: pip install tensorflow")
-            return None, None, None
-            
-        # Split data
-        train_size = int(0.8 * len(X))
-        X_train, X_test = X[:train_size], X[train_size:]
-        y_train, y_test = y[:train_size], y[train_size:]
-        
-        # Reshape for LSTM
-        X_train = X_train.reshape(X_train.shape[0], X_train.shape[1], 1)
-        X_test = X_test.reshape(X_test.shape[0], X_test.shape[1], 1)
-        
-        # Build LSTM model
-        model = Sequential([
-            LSTM(50, return_sequences=True, input_shape=(X_train.shape[1], 1)),
-            Dropout(0.2),
-            LSTM(50, return_sequences=False),
-            Dropout(0.2),
-            Dense(25),
-            Dense(1)
-        ])
-        
-        model.compile(optimizer='adam', loss='mean_squared_error')
-        model.fit(X_train, y_train, batch_size=32, epochs=50, verbose=0)
-        
-        return model, X_test, y_test
-    
-    def predict_prices(self, df, model_type='LSTM', target='close', forecast_days=30):
-        """Generate price predictions"""
-        try:
-            if len(df) < 30:
-                st.error("Insufficient data for prediction. Need at least 30 data points.")
-                return None
-                
-            if model_type == 'Linear Regression':
-                # Prepare features
-                df_features = df[['MA7', 'MA25', 'RSI', 'MACD', 'volume']].ffill()
-                
-                # Check for NaN values
-                if df_features.isnull().any().any():
-                    st.warning("Some technical indicators contain NaN values. Filling with forward fill.")
-                    df_features = df_features.ffill().bfill()
-                
-                X = df_features.values
-                y = df[target].values
-                
-                # Validate data
-                if len(X) != len(y):
-                    st.error("Feature and target data length mismatch.")
-                    return None
-                
-                # Train model
-                model = LinearRegression()
-                train_size = int(0.8 * len(X))
-                if train_size < 20:
-                    st.error("Insufficient training data. Need at least 20 training samples.")
-                    return None
-                    
-                X_train, y_train = X[:train_size], y[:train_size]
-                model.fit(X_train, y_train)
-                
-                # Predict future - use last known values with slight variations
-                last_features = X[-1:].repeat(forecast_days, axis=0)
-                # Add some realistic variation to features
-                for i in range(1, forecast_days):
-                    last_features[i] = last_features[i-1] * (1 + np.random.normal(0, 0.01, last_features.shape[1]))
-                
-                predictions = model.predict(last_features)
-                
-            elif model_type == 'LSTM':
-                if not TENSORFLOW_AVAILABLE:
-                    st.error("TensorFlow is required for LSTM model. Please install it with: pip install tensorflow")
-                    return None
-                    
-                X, y, scaler = self.prepare_ml_data(df, target)
-                model, X_test, y_test = self.train_lstm_model(X, y)
-                
-                if model is None:
-                    return None
-                
-                # Predict future
-                last_sequence = X[-1].reshape(1, -1, 1)
-                predictions = []
-                
-                for _ in range(forecast_days):
-                    pred = model.predict(last_sequence, verbose=0)
-                    predictions.append(pred[0, 0])
-                    # Update sequence for next prediction
-                    last_sequence = np.roll(last_sequence, -1, axis=1)
-                    last_sequence[0, -1, 0] = pred[0, 0]
-                
-                predictions = scaler.inverse_transform(np.array(predictions).reshape(-1, 1)).flatten()
-                
-            elif model_type == 'ARIMA':
-                if not STATSMODELS_AVAILABLE:
-                    st.error("Statsmodels is required for ARIMA model. Please install it with: pip install statsmodels")
-                    return None
-                    
-                # ARIMA model
-                model = ARIMA(df[target].ffill(), order=(5,1,0))
-                fitted_model = model.fit()
-                predictions = fitted_model.forecast(steps=forecast_days)
-                
-            # Validate predictions
-            if predictions is None or len(predictions) == 0:
-                st.error("Failed to generate predictions.")
-                return None
-            
-            # Ensure predictions are positive
-            predictions = np.maximum(predictions, 0.001)
-            
-            # Create future dates
-            last_date = df.index[-1]
-            future_dates = pd.date_range(start=last_date + timedelta(days=1), periods=forecast_days, freq='D')
-            
-            # Calculate confidence intervals (simple approach)
-            volatility = df[target].pct_change().std()
-            if pd.isna(volatility) or volatility <= 0:
-                volatility = 0.02  # Default 2% volatility
-            
-            upper_bound = predictions * (1 + 2 * volatility)
-            lower_bound = predictions * (1 - 2 * volatility)
-            
-            # Ensure lower bound is positive
-            lower_bound = np.maximum(lower_bound, predictions * 0.5)
-            
-            prediction_df = pd.DataFrame({
-                'date': future_dates,
-                'predicted_price': predictions,
-                'upper_bound': upper_bound,
-                'lower_bound': lower_bound,
-                'confidence': 0.95  # 95% confidence interval
-            })
-            
-            return prediction_df
-            
-        except Exception as e:
-            st.error(f"Error in prediction: {str(e)}")
-            return None
-
-def create_chart(df, signals_df, prediction_df=None):
-    """Create comprehensive trading chart"""
-    fig = make_subplots(
-        rows=4, cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.03,
-        subplot_titles=('Price & Indicators', 'Volume', 'RSI', 'MACD'),
-        row_heights=[0.5, 0.15, 0.15, 0.2]
+# --- გვერდითი პანელი (შესაყვანი პარამეტრები) ---
+with st.sidebar:
+    st.header("სესხის პარამეტრები")
+    loan_amount = st.number_input(
+        "სესხის მოცულობა (₾)",
+        min_value=100.0,
+        value=215000.0,
+        step=1000.0,
+        format="%.2f",
     )
-    
-    # Candlestick chart
-    fig.add_trace(go.Candlestick(
-        x=df.index,
-        open=df['open'],
-        high=df['high'],
-        low=df['low'],
-        close=df['close'],
-        name='Price'
-    ), row=1, col=1)
-    
-    # Moving Averages
-    fig.add_trace(go.Scatter(x=df.index, y=df['MA7'], name='MA7', line=dict(color='orange')), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['MA25'], name='MA25', line=dict(color='red')), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['MA99'], name='MA99', line=dict(color='purple')), row=1, col=1)
-    
-    # Bollinger Bands
-    fig.add_trace(go.Scatter(x=df.index, y=df['BB_upper'], name='BB Upper', line=dict(color='gray', dash='dash')), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['BB_lower'], name='BB Lower', line=dict(color='gray', dash='dash')), row=1, col=1)
-    
-    # Buy/Sell Signals
-    if not signals_df.empty:
-        buy_signals = signals_df[signals_df['signal'] == 'BUY']
-        sell_signals = signals_df[signals_df['signal'] == 'SELL']
-        
-        fig.add_trace(go.Scatter(
-            x=buy_signals['timestamp'],
-            y=buy_signals['price'],
-            mode='markers',
-            marker=dict(color='green', size=10, symbol='triangle-up'),
-            name='Buy Signal'
-        ), row=1, col=1)
-        
-        fig.add_trace(go.Scatter(
-            x=sell_signals['timestamp'],
-            y=sell_signals['price'],
-            mode='markers',
-            marker=dict(color='red', size=10, symbol='triangle-down'),
-            name='Sell Signal'
-        ), row=1, col=1)
-    
-    # Predictions
-    if prediction_df is not None:
-        fig.add_trace(go.Scatter(
-            x=prediction_df['date'],
-            y=prediction_df['predicted_price'],
-            name='Prediction',
-            line=dict(color='yellow', width=3)
-        ), row=1, col=1)
-        
-        # Confidence interval
-        fig.add_trace(go.Scatter(
-            x=prediction_df['date'],
-            y=prediction_df['upper_bound'],
-            fill=None,
-            mode='lines',
-            line_color='rgba(0,100,80,0)',
-            showlegend=False
-        ), row=1, col=1)
-        
-        fig.add_trace(go.Scatter(
-            x=prediction_df['date'],
-            y=prediction_df['lower_bound'],
-            fill='tonexty',
-            mode='lines',
-            line_color='rgba(0,100,80,0)',
-            name='95% Confidence',
-            fillcolor='rgba(255,255,0,0.2)'
-        ), row=1, col=1)
-    
-    # Volume
-    fig.add_trace(go.Bar(x=df.index, y=df['volume'], name='Volume', marker_color='blue'), row=2, col=1)
-    
-    # RSI
-    fig.add_trace(go.Scatter(x=df.index, y=df['RSI'], name='RSI', line=dict(color='purple')), row=3, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color="red", row=3, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="green", row=3, col=1)
-    
-    # MACD
-    fig.add_trace(go.Scatter(x=df.index, y=df['MACD'], name='MACD', line=dict(color='blue')), row=4, col=1)
-    fig.add_trace(go.Scatter(x=df.index, y=df['MACD_signal'], name='Signal', line=dict(color='red')), row=4, col=1)
-    fig.add_trace(go.Bar(x=df.index, y=df['MACD_histogram'], name='Histogram', marker_color='gray'), row=4, col=1)
-    
-    fig.update_layout(
-        title="Advanced Crypto Analysis & Forecasting",
-        height=800,
-        showlegend=True,
-        xaxis_rangeslider_visible=False
+    annual_rate = st.number_input(
+        "წლიური პროცენტი (%)",
+        min_value=0.0,
+        max_value=100.0,
+        value=10.0,
+        step=0.1,
+        format="%.2f",
     )
-    
-    return fig
+    years = st.number_input(
+        "სესხის პერიოდი (წელი)",
+        min_value=1.0,
+        max_value=40.0,
+        value=20.0,
+        step=1.0,
+        format="%.1f",
+    )
+    start_date = st.date_input(
+        "საწყისი თარიღი",
+        value=datetime.date(2026, 12, 18),
+    )
 
-def main():
-    # Header
-    st.markdown('<div class="main-header"><h1 style="color: white; text-align: center;">🚀 Advanced Crypto Analysis & 30-Day Forecasting</h1></div>', unsafe_allow_html=True)
-    
-    # Sidebar
-    st.sidebar.title("⚙️ Configuration")
-    
-    # Crypto selection
-    crypto_symbols = {
-        'Bitcoin': 'bitcoin',
-        'Ethereum': 'ethereum', 
-        'Sandbox': 'the-sandbox',
-        'Cardano': 'cardano',
-        'Polygon': 'matic-network',
-        'Chainlink': 'chainlink',
-        'Solana': 'solana'
+    if st.button("წინსწრებით გადახდების გასუფთავება"):
+        st.session_state["extra_payments"] = {}
+        st.rerun()
+
+# --- საწყისი პარამეტრების გამოთვლა ---
+monthly_rate = (annual_rate / 100.0) / 12.0
+planned_months = int(round(years * 12))
+
+if monthly_rate > 0:
+    monthly_payment = loan_amount * (monthly_rate * (1 + monthly_rate) ** planned_months) / ((1 + monthly_rate) ** planned_months - 1)
+else:
+    monthly_payment = loan_amount / planned_months
+
+# სესიაში ვინახავთ წინსწრებით გადახდებს {თვე: თანხა}
+if "extra_payments" not in st.session_state:
+    st.session_state["extra_payments"] = {}
+
+extra_dict = st.session_state["extra_payments"]
+
+# --- გრაფიკის გენერირების ფუნქცია ---
+def build_schedule(principal, m_rate, m_payment, s_date, extras):
+    rows = []
+    balance = principal
+    month = 1
+    max_limit = 600  # უსაფრთხოების ლიმიტი (50 წელი)
+
+    while balance > 0.005 and month <= max_limit:
+        pay_date = s_date + relativedelta(months=month)
+        interest = round(balance * m_rate, 2)
+        scheduled = min(m_payment, balance + interest)
+        extra = float(extras.get(month, 0.0) or 0.0)
+        total_payment = min(scheduled + extra, balance + interest)
+        principal_paid = total_payment - interest
+        ending_balance = max(0.0, balance - principal_paid)
+
+        rows.append({
+            "№": month,
+            "გადახდის თარიღი": pay_date,
+            "საწყისი ნაშთი": round(balance, 2),
+            "გეგმიური გადახდა": round(scheduled, 2),
+            "წინსწრებით გადახდა": round(extra, 2),
+            "სულ გადახდა": round(total_payment, 2),
+            "ძირი": round(principal_paid, 2),
+            "პროცენტი": round(interest, 2),
+            "საბოლოო ნაშთი": round(ending_balance, 2),
+        })
+
+        balance = ending_balance
+        month += 1
+
+    return pd.DataFrame(rows)
+
+# გრაფიკის დათვლა მიმდინარე წინსწრებით გადახდებით
+df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict)
+
+# შემაჯამებელი მაჩვენებლები
+actual_months = len(df)
+saved_months = max(0, planned_months - actual_months)
+total_extra = df["წინსწრებით გადახდა"].sum()
+total_interest = df["პროცენტი"].sum()
+total_cost = df["სულ გადახდა"].sum()
+planned_total_interest = (monthly_payment * planned_months) - loan_amount
+saved_interest = max(0.0, planned_total_interest - total_interest)
+
+# --- შემაჯამებელი ბარათები ---
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("ყოველთვიური გადახდა", f"{monthly_payment:,.2f} ₾")
+col2.metric("ფაქტობრივი ვადა (თვე)", f"{actual_months}", delta=f"-{saved_months} თვე" if saved_months > 0 else None, delta_color="normal")
+col3.metric("სულ პროცენტი", f"{total_interest:,.2f} ₾")
+col4.metric("დაზოგილი პროცენტი", f"{saved_interest:,.2f} ₾")
+
+col5, col6, col7, col8 = st.columns(4)
+col5.metric("გეგმიური ვადა (თვე)", f"{planned_months}")
+col6.metric("წინსწრებით გადახდილი", f"{total_extra:,.2f} ₾")
+col7.metric("სესხის სრული ღირებულება", f"{total_cost:,.2f} ₾")
+col8.metric("საბოლოო გადახდის თარიღი", df["გადახდის თარიღი"].iloc[-1].strftime("%d.%m.%Y") if not df.empty else "-")
+
+st.divider()
+
+# --- ტაბები: ცხრილი და დიაგრამა ---
+tab_table, tab_chart = st.tabs(["📋 გადახდის გრაფიკი", "📈 ნაშთის დინამიკა"])
+
+with tab_table:
+    st.info("ორჯერ დააწკაპუნეთ სვეტზე **„წინსწრებით გადახდა“**, ჩაწერეთ სასურველი თანხა და დააჭირეთ Enter-ს — ცხრილი ავტომატურად გადაიანგარიშება.")
+
+    edited_df = st.data_editor(
+        df,
+        use_container_width=True,
+        hide_index=True,
+        height=550,
+        disabled=[
+            "№",
+            "გადახდის თარიღი",
+            "საწყისი ნაშთი",
+            "გეგმიური გადახდა",
+            "სულ გადახდა",
+            "ძირი",
+            "პროცენტი",
+            "საბოლოო ნაშთი",
+        ],
+        column_config={
+            "№": st.column_config.NumberColumn("№", format="%d", width="small"),
+            "გადახდის თარიღი": st.column_config.DateColumn("გადახდის თარიღი", format="DD.MM.YYYY"),
+            "საწყისი ნაშთი": st.column_config.NumberColumn("საწყისი ნაშთი", format="%.2f ₾"),
+            "გეგმიური გადახდა": st.column_config.NumberColumn("გეგმიური გადახდა", format="%.2f ₾"),
+            "წინსწრებით გადახდა": st.column_config.NumberColumn("წინსწრებით გადახდა", min_value=0.0, format="%.2f ₾"),
+            "სულ გადახდა": st.column_config.NumberColumn("სულ გადახდა", format="%.2f ₾"),
+            "ძირი": st.column_config.NumberColumn("ძირი", format="%.2f ₾"),
+            "პროცენტი": st.column_config.NumberColumn("პროცენტი", format="%.2f ₾"),
+            "საბოლოო ნაშთი": st.column_config.NumberColumn("საბოლოო ნაშთი", format="%.2f ₾"),
+        },
+        key="schedule_editor",
+    )
+
+    # ვამოწმებთ, შეიცვალა თუ არა წინსწრებით გადახდის სვეტი
+    new_extras = {
+        int(row["№"]): float(row["წინსწრებით გადახდა"])
+        for _, row in edited_df.iterrows()
+        if pd.notna(row["წინსწრებით გადახდა"]) and float(row["წინსწრებით გადახდა"]) > 0
     }
-    
-    selected_crypto = st.sidebar.selectbox("Select Cryptocurrency", list(crypto_symbols.keys()))
-    symbol = crypto_symbols[selected_crypto]
-    
-    # Timeframe
-    timeframe = st.sidebar.selectbox("Timeframe", ['1d', '4h', '1w'])
-    
-    # Prediction settings
-    st.sidebar.subheader("🤖 Prediction Settings")
-    
-    # Filter available models based on installed packages
-    available_models = ['Linear Regression']
-    if TENSORFLOW_AVAILABLE:
-        available_models.append('LSTM')
-    if STATSMODELS_AVAILABLE:
-        available_models.append('ARIMA')
-    
-    model_type = st.sidebar.selectbox("AI Model", available_models)
-    prediction_target = st.sidebar.selectbox("Prediction Target", ['close', 'high', 'low'])
-    forecast_days = st.sidebar.slider("Forecast Days", 7, 30, 30)
-    
-    # Initialize analyzer
-    analyzer = CryptoAnalyzer()
-    
-    if st.sidebar.button("🔄 Analyze & Predict", type="primary"):
-        with st.spinner("Fetching data and generating analysis..."):
-            # Fetch data
-            df = analyzer.fetch_crypto_data(symbol, timeframe)
-            
-            if df is not None:
-                # Calculate indicators
-                df = analyzer.calculate_indicators(df)
-                
-                # Generate signals
-                signals_df = analyzer.generate_signals(df)
-                
-                # Generate predictions
-                prediction_df = analyzer.predict_prices(df, model_type, prediction_target, forecast_days)
-                
-                # Display metrics
-                col1, col2, col3, col4 = st.columns(4)
-                
-                current_price = df['close'].iloc[-1]
-                price_change = ((current_price - df['close'].iloc[-2]) / df['close'].iloc[-2]) * 100
-                
-                with col1:
-                    st.metric("Current Price", f"${current_price:.4f}", f"{price_change:.2f}%")
-                
-                with col2:
-                    st.metric("24h Volume", f"${df['volume'].iloc[-1]:,.0f}")
-                
-                with col3:
-                    rsi_value = df['RSI'].iloc[-1]
-                    rsi_status = "Overbought" if rsi_value > 70 else "Oversold" if rsi_value < 30 else "Neutral"
-                    st.metric("RSI", f"{rsi_value:.1f}", rsi_status)
-                
-                with col4:
-                    if prediction_df is not None:
-                        future_price = prediction_df['predicted_price'].iloc[-1]
-                        price_change_pred = ((future_price - current_price) / current_price) * 100
-                        st.metric(f"{forecast_days}d Prediction", f"${future_price:.4f}", f"{price_change_pred:.2f}%")
-                
-                # Display chart
-                fig = create_chart(df, signals_df, prediction_df)
-                st.plotly_chart(fig, use_container_width=True)
-                
-                # Prediction summary
-                if prediction_df is not None:
-                    st.markdown('<div class="prediction-card">', unsafe_allow_html=True)
-                    st.subheader("🔮 30-Day Forecast Summary")
-                    
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.write(f"**Model Used:** {model_type}")
-                        st.write(f"**Target:** {prediction_target.title()} Price")
-                        st.write(f"**Current Price:** ${current_price:.4f}")
-                        st.write(f"**Predicted Price ({forecast_days} days):** ${prediction_df['predicted_price'].iloc[-1]:.4f}")
-                    
-                    with col2:
-                        trend = "📈 Bullish" if prediction_df['predicted_price'].iloc[-1] > current_price else "📉 Bearish"
-                        st.write(f"**Trend:** {trend}")
-                        st.write(f"**Price Range:** ${prediction_df['lower_bound'].iloc[-1]:.4f} - ${prediction_df['upper_bound'].iloc[-1]:.4f}")
-                        st.write(f"**Confidence:** 95%")
-                        
-                        # Calculate max gain/loss potential
-                        max_gain = ((prediction_df['upper_bound'].max() - current_price) / current_price) * 100
-                        max_loss = ((prediction_df['lower_bound'].min() - current_price) / current_price) * 100
-                        st.write(f"**Max Potential:** +{max_gain:.1f}% / {max_loss:.1f}%")
-                    
-                    st.markdown('</div>', unsafe_allow_html=True)
-                
-                # Recent signals
-                if not signals_df.empty:
-                    st.subheader("📊 Recent Trading Signals")
-                    recent_signals = signals_df.tail(5)
-                    
-                    for _, signal in recent_signals.iterrows():
-                        signal_color = "🟢" if signal['signal'] == 'BUY' else "🔴"
-                        st.write(f"{signal_color} **{signal['signal']}** at ${signal['price']:.4f} - {signal['reason']} ({signal['timestamp'].strftime('%Y-%m-%d %H:%M')})")
-                
-                # Export options
-                st.subheader("📥 Export Data")
-                col1, col2 = st.columns(2)
-                
-                with col1:
-                    if prediction_df is not None:
-                        csv_data = prediction_df.to_csv(index=False)
-                        st.download_button(
-                            "Download Predictions CSV",
-                            csv_data,
-                            f"{selected_crypto}_predictions.csv",
-                            "text/csv"
-                        )
-                
-                with col2:
-                    if not signals_df.empty:
-                        signals_csv = signals_df.to_csv(index=False)
-                        st.download_button(
-                            "Download Signals CSV",
-                            signals_csv,
-                            f"{selected_crypto}_signals.csv",
-                            "text/csv"
-                        )
-    
-    # Footer
-    st.markdown("---")
-    st.markdown("💡 **Disclaimer:** This is for educational purposes only. Not financial advice. Always do your own research before making investment decisions.")
+    if new_extras != extra_dict:
+        st.session_state["extra_payments"] = new_extras
+        st.rerun()
 
-if __name__ == "__main__":
-    main()
+    # Excel-ში ჩამოტვირთვის ღილაკი
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="გრაფიკი")
+    st.download_button(
+        label="📥 გრაფიკის ჩამოტვირთვა (Excel)",
+        data=buffer.getvalue(),
+        file_name="seskhis_grafiki.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+with tab_chart:
+    chart_df = df[["№", "საბოლოო ნაშთი"]].set_index("№")
+    st.line_chart(chart_df, y_label="ნაშთი (₾)", x_label="თვე")
