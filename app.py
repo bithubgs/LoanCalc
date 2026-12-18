@@ -57,7 +57,6 @@ if monthly_rate > 0:
 else:
     monthly_payment = loan_amount / planned_months
 
-# სესიაში ვინახავთ წინსწრებით გადახდებს {თვე: თანხა}
 if "extra_payments" not in st.session_state:
     st.session_state["extra_payments"] = {}
 
@@ -68,7 +67,7 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
     rows = []
     balance = principal
     month = 1
-    max_limit = 600  # უსაფრთხოების ლიმიტი (50 წელი)
+    max_limit = 600
 
     while balance > 0.005 and month <= max_limit:
         pay_date = s_date + relativedelta(months=month)
@@ -85,9 +84,9 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
             "საწყისი ნაშთი": round(balance, 2),
             "გეგმიური გადახდა": round(scheduled, 2),
             "წინსწრებით გადახდა": round(extra, 2),
-            "სულ გადახდა": round(total_payment, 2),
             "ძირი": round(principal_paid, 2),
             "პროცენტი": round(interest, 2),
+            "სულ გადახდა": round(total_payment, 2),
             "საბოლოო ნაშთი": round(ending_balance, 2),
         })
 
@@ -96,10 +95,8 @@ def build_schedule(principal, m_rate, m_payment, s_date, extras):
 
     return pd.DataFrame(rows)
 
-# გრაფიკის დათვლა მიმდინარე წინსწრებით გადახდებით
 df = build_schedule(loan_amount, monthly_rate, monthly_payment, start_date, extra_dict)
 
-# შემაჯამებელი მაჩვენებლები
 actual_months = len(df)
 saved_months = max(0, planned_months - actual_months)
 total_extra = df["წინსწრებით გადახდა"].sum()
@@ -139,9 +136,9 @@ with tab_table:
             "გადახდის თარიღი",
             "საწყისი ნაშთი",
             "გეგმიური გადახდა",
-            "სულ გადახდა",
             "ძირი",
             "პროცენტი",
+            "სულ გადახდა",
             "საბოლოო ნაშთი",
         ],
         column_config={
@@ -150,15 +147,14 @@ with tab_table:
             "საწყისი ნაშთი": st.column_config.NumberColumn("საწყისი ნაშთი", format="%.2f ₾"),
             "გეგმიური გადახდა": st.column_config.NumberColumn("გეგმიური გადახდა", format="%.2f ₾"),
             "წინსწრებით გადახდა": st.column_config.NumberColumn("წინსწრებით გადახდა", min_value=0.0, format="%.2f ₾"),
-            "სულ გადახდა": st.column_config.NumberColumn("სულ გადახდა", format="%.2f ₾"),
             "ძირი": st.column_config.NumberColumn("ძირი", format="%.2f ₾"),
             "პროცენტი": st.column_config.NumberColumn("პროცენტი", format="%.2f ₾"),
+            "სულ გადახდა": st.column_config.NumberColumn("სულ გადახდა", format="%.2f ₾"),
             "საბოლოო ნაშთი": st.column_config.NumberColumn("საბოლოო ნაშთი", format="%.2f ₾"),
         },
         key="schedule_editor",
     )
 
-    # ვამოწმებთ, შეიცვალა თუ არა წინსწრებით გადახდის სვეტი
     new_extras = {
         int(row["№"]): float(row["წინსწრებით გადახდა"])
         for _, row in edited_df.iterrows()
@@ -168,7 +164,6 @@ with tab_table:
         st.session_state["extra_payments"] = new_extras
         st.rerun()
 
-    # Excel-ში ჩამოტვირთვის ღილაკი
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="გრაფიკი")
